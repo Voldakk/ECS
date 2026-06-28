@@ -15,7 +15,7 @@ namespace EVA::ECS
       public:
         virtual ~System() = default;
         virtual inline void Init() {}
-        virtual inline void Update() = 0;
+        virtual inline void Update() {}
         virtual inline void OnEntityCreated(Entity e) {}
         virtual inline void OnEntityDestroyed(Entity e) {}
 
