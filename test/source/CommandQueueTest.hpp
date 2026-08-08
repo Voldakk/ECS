@@ -7,7 +7,7 @@ namespace EVA::ECS
     TEST(CommandQueue, CreateEntity)
     {
         Engine engine;
-        CommandQueue cq;
+        CommandQueue cq(engine);
 
         auto cl1 = ComponentList::Create<Position, Velocity>();
         auto cl2 = ComponentList::Create<Position, Velocity, IntComp>();
@@ -22,10 +22,10 @@ namespace EVA::ECS
             cq.CreateEntity(cl2);
         }
 
-        EXPECT_EQ(engine.EntityCount(), 0);
+        EXPECT_EQ(engine.EntityCount(), 10);
         EXPECT_EQ(engine.ArchetypeCount(), 0);
 
-        cq.Execute(engine);
+        cq.Execute();
 
         EXPECT_EQ(engine.EntityCount(), 10);
         EXPECT_EQ(engine.ArchetypeCount(), 2);
@@ -37,29 +37,29 @@ namespace EVA::ECS
     TEST(CommandQueue, CreateEntityFromComponents)
     {
         Engine engine;
-        CommandQueue cq;
+        CommandQueue cq(engine);
 
         auto cl1 = ComponentList::Create<Position, Velocity>();
         auto cl2 = ComponentList::Create<Position, IntComp>();
 
         for (int i = 0; i < 5; i++)
         {
-            Position p(i, i * 2);
-            Velocity v(i * 3, i * 4);
+            Position p(i * 2, i * 3);
+            Velocity v(i * 4, i * 5);
             cq.CreateEntityFromComponents(p, v);
         }
 
         for (int i = 5; i < 10; i++)
         {
-            Position p(i, i * 2);
-            IntComp c(i * 5);
+            Position p(i * 6, i * 7);
+            IntComp c(i * 8);
             cq.CreateEntityFromComponents(p, c);
         }
 
-        EXPECT_EQ(engine.EntityCount(), 0);
+        EXPECT_EQ(engine.EntityCount(), 10);
         EXPECT_EQ(engine.ArchetypeCount(), 0);
 
-        cq.Execute(engine);
+        cq.Execute();
 
         EXPECT_EQ(engine.EntityCount(), 10);
         EXPECT_EQ(engine.ArchetypeCount(), 2);
@@ -73,10 +73,10 @@ namespace EVA::ECS
             EXPECT_EQ(it.ArchetypeCount(), 1);
             for (auto [e, p, v] : it)
             {
-                EXPECT_EQ(p.x, e.id);
-                EXPECT_EQ(p.y, e.id * 2);
-                EXPECT_EQ(v.x, e.id * 3);
-                EXPECT_EQ(v.y, e.id * 4);
+                EXPECT_EQ(p.x, e.id * 2);
+                EXPECT_EQ(p.y, e.id * 3);
+                EXPECT_EQ(v.x, e.id * 4);
+                EXPECT_EQ(v.y, e.id * 5);
             }
         }
         {
@@ -85,9 +85,9 @@ namespace EVA::ECS
             EXPECT_EQ(it.ArchetypeCount(), 1);
             for (auto [e, p, i] : it)
             {
-                EXPECT_EQ(p.x, e.id);
-                EXPECT_EQ(p.y, e.id * 2);
-                EXPECT_EQ(i.value, e.id * 5);
+                EXPECT_EQ(p.x, e.id * 6);
+                EXPECT_EQ(p.y, e.id * 7);
+                EXPECT_EQ(i.value, e.id * 8);
             }
         }
     }
@@ -95,7 +95,7 @@ namespace EVA::ECS
     TEST(CommandQueue, DestroyEntity)
     {
         Engine engine;
-        CommandQueue cq;
+        CommandQueue cq(engine);
 
         auto cl = ComponentList::Create<Position, Velocity>();
         std::vector<Entity> entities;
@@ -111,17 +111,71 @@ namespace EVA::ECS
 
         EXPECT_EQ(engine.EntityCount(), 10);
 
-        cq.Execute(engine);
+        cq.Execute();
 
         EXPECT_EQ(engine.EntityCount(), 5);
+    }
+
+    TEST(CommandQueue, AddComponent)
+    {
+        Engine engine;
+        CommandQueue cq(engine);
+
+        auto cl_p  = ComponentList::Create<Position>();
+        auto cl_pv = ComponentList::Create<Position, Velocity>();
+
+
+        std::vector<Entity> entities;
+        for (size_t i = 0; i < 10; i++)
+        {
+            entities.push_back(engine.CreateEntity(cl_p));
+        }
+
+        {
+            EntityIterator<Entity, Position> it(engine.GetArchetypes(cl_p, false));
+            EXPECT_EQ(it.Count(), 10);
+            EXPECT_EQ(it.ArchetypeCount(), 1);
+        }
+
+        for (size_t i = 0; i < 5; i++)
+        {
+            cq.AddComponent<Velocity>(entities[i], Velocity(entities[i].id * 3, entities[i].id * 4));
+        }
+
+        {
+            EntityIterator<Entity, Position> it(engine.GetArchetypes(cl_p, false));
+            EXPECT_EQ(it.Count(), 10);
+            EXPECT_EQ(it.ArchetypeCount(), 1);
+        }
+
+        cq.Execute();
+
+        {
+            EntityIterator<Entity, Position> it(engine.GetArchetypes(cl_p, false));
+            EXPECT_EQ(it.Count(), 10);
+            EXPECT_EQ(it.ArchetypeCount(), 2);
+        }
+
+        {
+            EntityIterator<Entity, Position, Velocity> it(engine.GetArchetypes(cl_pv, false));
+            EXPECT_EQ(it.Count(), 5);
+            EXPECT_EQ(it.ArchetypeCount(), 1);
+            for (auto [e, p, v] : it)
+            {
+                EXPECT_EQ(v.x, e.id * 3);
+                EXPECT_EQ(v.y, e.id * 4);
+            }
+        }
+
+        EXPECT_EQ(engine.EntityCount(), 10);
     }
 
     TEST(CommandQueue, BigQueue)
     {
         Engine engine;
-        CommandQueue cq;
+        CommandQueue cq(engine);
 
-        auto cl1 = ComponentList::Create<Position, Velocity>();
+        auto cl_pv = ComponentList::Create<Position, Velocity>();
 
         for (int i = 0; i < 10000; i++)
         {
@@ -129,18 +183,18 @@ namespace EVA::ECS
             Velocity v(i * 3, i * 4);
             cq.CreateEntityFromComponents(p, v);
         }
-        EXPECT_EQ(engine.EntityCount(), 0);
+        EXPECT_EQ(engine.EntityCount(), 10000);
         EXPECT_EQ(engine.ArchetypeCount(), 0);
 
-        cq.Execute(engine);
+        cq.Execute();
 
         EXPECT_EQ(engine.EntityCount(), 10000);
         EXPECT_EQ(engine.ArchetypeCount(), 1);
 
-        EXPECT_EQ(engine.GetArchetype(0).GetComponents(), cl1);
+        EXPECT_EQ(engine.GetArchetype(0).GetComponents(), cl_pv);
 
         {
-            EntityIterator<Entity, Position, Velocity> it(engine.GetArchetypes(cl1, false));
+            EntityIterator<Entity, Position, Velocity> it(engine.GetArchetypes(cl_pv, false));
             EXPECT_EQ(it.Count(), 10000);
             EXPECT_EQ(it.ArchetypeCount(), 1);
             for (auto [e, p, v] : it)
@@ -149,6 +203,88 @@ namespace EVA::ECS
                 EXPECT_EQ(p.y, e.id * 2);
                 EXPECT_EQ(v.x, e.id * 3);
                 EXPECT_EQ(v.y, e.id * 4);
+            }
+        }
+    }
+
+    inline void Add1(ECS::Engine& engine, ECS::Entity entity)
+    {
+        Position& p = engine.GetComponent<Position>(entity);
+
+        p.x = entity.id;
+        p.y = entity.id * 2;
+    }
+
+    TEST(CommandQueue, AddFunctionCall)
+    {
+        Engine engine;
+        CommandQueue cq(engine);
+
+        auto cl_p = ComponentList::Create<Position>();
+
+        std::vector<Entity> entities;
+        for (size_t i = 0; i < 10; i++)
+        {
+            Position p = Position(0, 0);
+            entities.push_back(engine.CreateEntityFromComponents(p));
+        }
+
+        for (size_t i = 0; i < 10; i++)
+        {
+            cq.AddFunctionCall(&Add1, entities[i]);
+        }
+
+        cq.Execute();
+
+        {
+            EntityIterator<Entity, Position> it(engine.GetArchetypes(cl_p, false));
+            for (auto [e, p] : it)
+            {
+                EXPECT_EQ(p.x, e.id);
+                EXPECT_EQ(p.y, e.id * 2);
+            }
+        }
+    }
+
+    inline void Sum2(ECS::Engine& engine, ECS::Entity entity1, ECS::Entity entity2)
+    {
+        Position& p1      = engine.GetComponent<Position>(entity1);
+        const Position p2 = engine.GetComponent<Position>(entity2);
+
+        p1.x += p2.x;
+        p1.y += p2.y;
+    }
+
+    TEST(CommandQueue, AddFunctionCall2)
+    {
+        Engine engine;
+        CommandQueue cq(engine);
+
+        auto cl_p = ComponentList::Create<Position>();
+
+        std::vector<Entity> entities;
+        for (size_t i = 0; i < 10; i++)
+        {
+            Position p = Position(i, i * 2);
+            entities.push_back(engine.CreateEntityFromComponents(p));
+        }
+
+        for (size_t i = 0; i < 5; i++)
+        {
+            cq.AddFunctionCall2(&Sum2, entities[i], entities[i + 5]);
+        }
+
+        cq.Execute();
+
+        {
+            EntityIterator<Entity, Position> it(engine.GetArchetypes(cl_p, false));
+            for (int i = 0; i < 5; i++)
+            {
+                auto [e, p]   = it[i];
+                auto [e2, p2] = it[i + 5];
+
+                EXPECT_EQ(p.x, e.id + p2.x);
+                EXPECT_EQ(p.y, e.id * 2 + p2.y);
             }
         }
     }

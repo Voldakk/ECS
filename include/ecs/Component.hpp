@@ -153,7 +153,7 @@ namespace EVA::ECS
             }
             return false;
         }
-
+        
         inline size_t Count() const { return m_Types.size(); }
 
         inline const std::set<ComponentType>& GetTypes() const { return m_Types; }

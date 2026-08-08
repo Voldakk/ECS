@@ -148,7 +148,7 @@ namespace EVA::ECS
         template <typename Func> void ProcessWithCQ(size_t num_chunks, Engine& engine, Func&& func)
         {
             auto iterators = Split(num_chunks);
-            std::vector<CommandQueue> queues(iterators.size());
+            std::vector<std::unique_ptr<CommandQueue>> queues(iterators.size());
 
             std::for_each(std::execution::par_unseq, iterators.begin(), iterators.end(),
             [&](auto& range)
@@ -156,10 +156,10 @@ namespace EVA::ECS
                 EVA_ECS_PROFILE_SCOPE("Parallel");
                 size_t idx = &range - &iterators[0];
 
-                CommandQueue cq;
+                auto cq = std::make_unique<CommandQueue>(engine);
                 for (auto it = range.first; it != range.second; ++it)
                 {
-                    func(idx, cq, *it);
+                    func(idx, *cq, *it);
                 }
                 queues[idx] = std::move(cq);
             });
@@ -168,7 +168,7 @@ namespace EVA::ECS
                 EVA_ECS_PROFILE_SCOPE("Execure CQ");
                 for (auto& cq : queues)
                 {
-                    cq.Execute(engine);
+                    cq->Execute();
                 }
             }
         }

@@ -23,6 +23,10 @@ namespace EVA::ECS
         Entity CreateEntity(const ComponentList& components);
         Entity CreateEntity(const ComponentList& components, const Byte* data);
 
+        Entity CreateEntityPlaceholder();
+        void CreateEntityFromPlaceholder(Entity entity, const ComponentList& components);
+        void CreateEntityFromPlaceholder(Entity entity, const ComponentList& components, const Byte* data);
+
         template <typename... T> Entity CreateEntityFromComponents(const T&... components);
 
         void DeleteEntity(const Entity& entity);

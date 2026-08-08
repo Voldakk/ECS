@@ -59,6 +59,8 @@ namespace EVA::ECS
         Entity& GetEntity(Index index);
         void RemoveLast();
 
+        template <typename T>
+        auto GetComponent(Index index) -> optional_ref_transform_t<T>;
         Byte* GetComponent(ComponentType type, Index index);
         Byte* GetComponent(Index archetypeComponentIndex, Index index);
 
@@ -91,4 +93,22 @@ namespace EVA::ECS
         Index m_Count;
         std::vector<Byte> m_Data;
     };
+
+    template <typename T> auto ArchetypeChunk::GetComponent(Index index) -> optional_ref_transform_t<T>
+    {
+        if constexpr (is_std_optional_v<T>)
+        {
+            using U = typename T::value_type;
+
+            const auto i = m_ArchetypeInfo.GetComponentIndex(U::GetType());
+            if (!i.has_value())
+                return std::nullopt;
+            
+            return OptionalRef<U>(FromBytes<U>(GetComponent(i.value(), index)));
+        }
+        else
+        {
+            return *FromBytes<T>(GetComponent(T::GetType(), index));
+        }
+    }
 } // namespace EVA::ECS

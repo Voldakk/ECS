@@ -10,8 +10,6 @@ namespace EVA::ECS
 
     Entity Engine::CreateEntity(const ComponentList& components, const Byte* data)
     {
-        auto [archetypeIndex, archetype] = GetOrCreateArchetype(components);
-
         size_t index = m_EntityLocations.size();
         if (!m_FreeEntetyLocationIndices.empty())
         {
@@ -19,17 +17,20 @@ namespace EVA::ECS
             m_FreeEntetyLocationIndices.pop();
         }
 
-        auto entity            = GetNextEntity();
-        entity.index           = index;
-        auto [chunk, position] = data == nullptr ? archetype.CreateEntity(entity) : archetype.CreateEntity(entity, data);
+        auto entity  = GetNextEntity();
+        entity.index = index;
+
+        auto [archetypeIndex, archetype] = GetOrCreateArchetype(components);
+        auto [chunk, position]           = data == nullptr ? archetype.CreateEntity(entity) : archetype.CreateEntity(entity, data);
+        EntityLocation loc{ archetypeIndex, chunk, position, entity.id };
 
         if (index == m_EntityLocations.size())
         {
-            m_EntityLocations.emplace_back(EntityLocation(archetypeIndex, chunk, position, entity.id));
+            m_EntityLocations.emplace_back(loc);
         }
         else
         {
-            m_EntityLocations[index] = EntityLocation(archetypeIndex, chunk, position, entity.id);
+            m_EntityLocations[index] = loc;
         }
 
         for (auto system : m_Systems)
@@ -39,6 +40,51 @@ namespace EVA::ECS
 
         return entity;
     }
+
+    Entity Engine::CreateEntityPlaceholder()
+    {
+        size_t index = m_EntityLocations.size();
+        if (!m_FreeEntetyLocationIndices.empty())
+        {
+            index = m_FreeEntetyLocationIndices.top();
+            m_FreeEntetyLocationIndices.pop();
+        }
+
+        auto entity  = GetNextEntity();
+        entity.index = index;
+
+        EntityLocation loc{ 0, 0, 0, entity.id };
+
+        if (index == m_EntityLocations.size())
+        {
+            m_EntityLocations.emplace_back(loc);
+        }
+        else
+        {
+            m_EntityLocations[index] = loc;
+        }
+
+        return entity;
+    }
+
+    void Engine::CreateEntityFromPlaceholder(Entity entity, const ComponentList& components)
+    {
+        CreateEntityFromPlaceholder(entity, components, nullptr);
+    }
+
+    void Engine::CreateEntityFromPlaceholder(Entity entity, const ComponentList& components, const Byte* data)
+    {
+        auto [archetypeIndex, archetype] = GetOrCreateArchetype(components);
+        auto [chunk, position]           = data == nullptr ? archetype.CreateEntity(entity) : archetype.CreateEntity(entity, data);
+        EntityLocation loc{ archetypeIndex, chunk, position, entity.id };
+        m_EntityLocations[entity.index] = loc;
+
+        for (auto system : m_Systems)
+        {
+            system->OnEntityCreated(entity);
+        }
+    }
+
 
     void Engine::DeleteEntity(const Entity& entity)
     {
