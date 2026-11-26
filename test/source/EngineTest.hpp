@@ -22,7 +22,7 @@ namespace EVA::ECS
         for (size_t i = 0; i < count0; i++)
         {
             auto e = engine.CreateEntity();
-            EXPECT_EQ(e.id, i);
+            EXPECT_EQ(e.id, i + 1); // Id 0 is the null entity
         }
 
         EXPECT_EQ(engine.EntityCount(), count0);
@@ -31,7 +31,7 @@ namespace EVA::ECS
         for (size_t i = 0; i < count1; i++)
         {
             auto e = engine.CreateEntity(cl1);
-            EXPECT_EQ(e.id, count0 + i);
+            EXPECT_EQ(e.id, count0 + i + 1);
         }
 
         EXPECT_EQ(engine.EntityCount(), count0 + count1);
@@ -90,7 +90,8 @@ namespace EVA::ECS
         for (size_t i = 0; i < 10; i++)
             entities.push_back(engine.CreateEntity(cl0));
 
-        EntityId ids[7] = { 0, 7, 2, 3, 8, 5, 6 };
+        // Swap-and-pop: deleted entities are replaced by the archetype's last one
+        size_t expected[7] = { 0, 7, 2, 3, 8, 5, 6 };
         engine.DeleteEntity(entities[9]);
         engine.DeleteEntity(entities[4]);
         engine.DeleteEntity(entities[1]);
@@ -101,7 +102,7 @@ namespace EVA::ECS
         int i = 0;
         for (auto [entity] : it)
         {
-            EXPECT_EQ(entity.id, ids[i++]);
+            EXPECT_EQ(entity.id, entities[expected[i++]].id);
         }
     }
 
@@ -116,7 +117,7 @@ namespace EVA::ECS
         EntityIterator<Entity, IntComp> it(engine.GetArchetypes<IntComp>());
         for (auto [e, i] : it)
         {
-            i.value = (int)e.id + 10000;
+            i.value = (int)e.index + 10000;
         }
 
         EXPECT_EQ(engine.GetComponent<IntComp>(entities[2]).value, 2 + 10000);
@@ -576,7 +577,7 @@ namespace EVA::ECS
             EXPECT_EQ(it.Count(), 1);
             for (auto [e] : it)
             {
-                EXPECT_EQ(e.id, 0);
+                EXPECT_EQ(e.id, entity.id);
             }
         }
     }
@@ -673,7 +674,7 @@ namespace EVA::ECS
             EXPECT_EQ(it.Count(), entityCount);
             for (auto [e] : it)
             {
-                ASSERT_EQ(e.id, e.index);
+                ASSERT_EQ(e.id, e.index + 1); // No slot was reused, so ids follow the indices
             }
         }
     }
@@ -777,5 +778,67 @@ namespace EVA::ECS
         }
         EXPECT_EQ(engine.GetComponent<Position>(a), Position(1, 1));
         EXPECT_EQ(engine.GetComponent<Position>(c), Position(2, 2));
+    }
+
+    TEST(Engine, IsAlive)
+    {
+        Engine engine;
+        EXPECT_FALSE(engine.IsAlive(Entity {})); // The null entity
+
+        Entity first = engine.CreateEntity(ComponentList::Create<Position>());
+        EXPECT_NE(first.id, NullEntityId);
+        EXPECT_TRUE(engine.IsAlive(first));
+
+        Entity second = engine.CreateEntity(ComponentList::Create<Position>());
+        engine.DeleteEntity(first);
+        EXPECT_FALSE(engine.IsAlive(first));
+        EXPECT_TRUE(engine.IsAlive(second));
+
+        // The slot is reused: the old handle stays dead and can't read the new entity's components
+        Entity reused = engine.CreateEntity(ComponentList::Create<Position>());
+        EXPECT_EQ(reused.index, first.index);
+        EXPECT_TRUE(engine.IsAlive(reused));
+        EXPECT_FALSE(engine.IsAlive(first));
+        EXPECT_FALSE(engine.TryGetComponent<Position>(first).has_value());
+        EXPECT_TRUE(engine.TryGetComponent<Position>(reused).has_value());
+    }
+
+    TEST(Engine, DeadHandleIsIgnored)
+    {
+        Engine engine;
+        Entity dead = engine.CreateEntity(ComponentList::Create<Position>());
+        engine.DeleteEntity(dead);
+        Entity live = engine.CreateEntity(ComponentList::Create<Position>()); // Reuses dead's slot
+        ASSERT_EQ(live.index, dead.index);
+        engine.GetComponent<Position>(live) = Position(5, 6);
+
+        // None of these may touch the entity that now owns the slot
+        engine.DeleteEntity(dead);
+        engine.AddComponent<Velocity>(dead, Velocity(1, 2));
+        engine.RemoveComponent<Position>(dead);
+
+        EXPECT_EQ(engine.EntityCount(), 1);
+        EXPECT_TRUE(engine.IsAlive(live));
+        EXPECT_EQ(engine.GetComponent<Position>(live), Position(5, 6));
+        EXPECT_FALSE(engine.TryGetComponent<Velocity>(live).has_value());
+
+        // Deleting twice through a command queue is also safe
+        CommandQueue cq(engine);
+        cq.DestroyEntity(live);
+        cq.DestroyEntity(live);
+        cq.Execute();
+        EXPECT_EQ(engine.EntityCount(), 0);
+        EXPECT_FALSE(engine.IsAlive(live));
+    }
+
+    TEST(Engine, PlaceholderAliveOnceCreated)
+    {
+        Engine engine;
+        CommandQueue cq(engine);
+        Entity e = cq.CreateEntityFromComponents(Position(1, 2));
+        EXPECT_FALSE(engine.IsAlive(e));
+        cq.Execute();
+        EXPECT_TRUE(engine.IsAlive(e));
+        EXPECT_EQ(engine.GetComponent<Position>(e), Position(1, 2));
     }
 } // namespace EVA::ECS

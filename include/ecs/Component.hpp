@@ -335,11 +335,15 @@ namespace EVA::ECS
         const ComponentList& GetExcluded() const { return excluded; }
     };
 
+    // Id 0 is never given to an entity: a default-constructed Entity is the null entity, and a deleted entity's location
+    // slot is marked with it
+    constexpr EntityId NullEntityId = 0;
+
     struct Entity
     {
         EVA_ECS_REGISTER_COMPONENT(Entity);
 
-        EntityId id = 0;
+        EntityId id = NullEntityId;
         Index index = 0;
 
         Entity() = default;

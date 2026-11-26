@@ -31,7 +31,13 @@ namespace EVA::ECS
 
         template <typename... T> Entity CreateEntityFromComponents(const T&... components);
 
+        // Does nothing if the entity is not alive
         void DeleteEntity(const Entity& entity);
+
+        // True if the entity has been created and not deleted. Location slots are reused, so a deleted handle must not
+        // be used to read components: its slot may belong to a newer entity. A placeholder from CreateEntityPlaceholder
+        // is not alive until its command queue has created it.
+        bool IsAlive(const Entity& entity) const;
 
         std::optional<Index> GetArchetypeIndex(const ComponentList& components) const;
         Archetype& GetArchetype(Index index);
@@ -46,6 +52,8 @@ namespace EVA::ECS
         Index EntityCount() const { return m_EntityCount; }
         Index ArchetypeCount() { return m_Archetypes.size(); }
 
+        // Adding a component the entity already has overwrites it; removing one it doesn't have, or adding/removing on an
+        // entity that is not alive, does nothing
         template <typename T> void AddComponent(Entity& entity);
         void AddComponent(Entity& entity, const ComponentType type);
 
@@ -55,7 +63,9 @@ namespace EVA::ECS
         template <typename T> void RemoveComponent(Entity& entity);
         void RemoveComponent(Entity& entity, const ComponentType type);
 
+        // The entity must be alive
         template <typename T> T& GetComponent(const Entity& entity);
+        // Empty if the entity is not alive or doesn't have the component
         template <typename T> OptionalRef<T> TryGetComponent(const Entity& entity);
         Byte* GetComponent(const Entity& entity, const ComponentType type);
 
@@ -117,15 +127,21 @@ namespace EVA::ECS
 
     template <typename T> inline T& Engine::GetComponent(const Entity& entity)
     {
+        ECS_ASSERT(IsAlive(entity));
         const auto& loc = m_EntityLocations[entity.index];
-        ECS_ASSERT(entity.id == loc.entityId);
         return GetArchetype(loc.archetype).GetComponent<T>(loc.chunk, loc.position);
+    }
+
+    inline bool Engine::IsAlive(const Entity& entity) const
+    {
+        return entity.id != NullEntityId && entity.index < m_EntityLocations.size() && m_EntityLocations[entity.index].entityId == entity.id;
     }
 
     template <typename T> inline OptionalRef<T> Engine::TryGetComponent(const Entity& entity)
     {
+        if (!IsAlive(entity))
+            return std::nullopt;
         const auto& loc = m_EntityLocations[entity.index];
-        ECS_ASSERT(entity.id == loc.entityId);
         return GetArchetype(loc.archetype).TryGetComponent<T>(loc.chunk, loc.position);
     }
 

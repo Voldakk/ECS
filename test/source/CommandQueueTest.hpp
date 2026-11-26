@@ -73,10 +73,10 @@ namespace EVA::ECS
             EXPECT_EQ(it.ArchetypeCount(), 1);
             for (auto [e, p, v] : it)
             {
-                EXPECT_EQ(p.x, e.id * 2);
-                EXPECT_EQ(p.y, e.id * 3);
-                EXPECT_EQ(v.x, e.id * 4);
-                EXPECT_EQ(v.y, e.id * 5);
+                EXPECT_EQ(p.x, e.index * 2);
+                EXPECT_EQ(p.y, e.index * 3);
+                EXPECT_EQ(v.x, e.index * 4);
+                EXPECT_EQ(v.y, e.index * 5);
             }
         }
         {
@@ -85,9 +85,9 @@ namespace EVA::ECS
             EXPECT_EQ(it.ArchetypeCount(), 1);
             for (auto [e, p, i] : it)
             {
-                EXPECT_EQ(p.x, e.id * 6);
-                EXPECT_EQ(p.y, e.id * 7);
-                EXPECT_EQ(i.value, e.id * 8);
+                EXPECT_EQ(p.x, e.index * 6);
+                EXPECT_EQ(p.y, e.index * 7);
+                EXPECT_EQ(i.value, e.index * 8);
             }
         }
     }
@@ -199,10 +199,10 @@ namespace EVA::ECS
             EXPECT_EQ(it.ArchetypeCount(), 1);
             for (auto [e, p, v] : it)
             {
-                EXPECT_EQ(p.x, e.id);
-                EXPECT_EQ(p.y, e.id * 2);
-                EXPECT_EQ(v.x, e.id * 3);
-                EXPECT_EQ(v.y, e.id * 4);
+                EXPECT_EQ(p.x, e.index);
+                EXPECT_EQ(p.y, e.index * 2);
+                EXPECT_EQ(v.x, e.index * 3);
+                EXPECT_EQ(v.y, e.index * 4);
             }
         }
     }
@@ -283,8 +283,8 @@ namespace EVA::ECS
                 auto [e, p]   = it[i];
                 auto [e2, p2] = it[i + 5];
 
-                EXPECT_EQ(p.x, e.id + p2.x);
-                EXPECT_EQ(p.y, e.id * 2 + p2.y);
+                EXPECT_EQ(p.x, e.index + p2.x);
+                EXPECT_EQ(p.y, e.index * 2 + p2.y);
             }
         }
     }

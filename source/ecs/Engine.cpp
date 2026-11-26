@@ -4,7 +4,7 @@
 
 namespace EVA::ECS
 {
-    Engine::Engine() : m_EntityIdCounter(0), m_EntityCount(0) {}
+    Engine::Engine() : m_EntityIdCounter(NullEntityId + 1), m_EntityCount(0) {}
 
     Entity Engine::CreateEntity() { return CreateEntity(ComponentList()); }
 
@@ -26,7 +26,7 @@ namespace EVA::ECS
     {
         if (index >= m_EntityLocations.size())
         {
-            m_EntityLocations.resize(index + 1, EntityLocation(0, 0, 0, 0));
+            m_EntityLocations.resize(index + 1, EntityLocation(0, 0, 0, NullEntityId));
         }
         m_EntityLocations[index] = location;
     }
@@ -84,9 +84,11 @@ namespace EVA::ECS
 
     void Engine::DeleteEntity(const Entity& entity)
     {
-        auto& loc = m_EntityLocations[entity.index];
-        ECS_ASSERT(entity.id == loc.entityId);
-        loc.entityId = 0;
+        if (!IsAlive(entity))
+            return;
+
+        auto& loc    = m_EntityLocations[entity.index];
+        loc.entityId = NullEntityId;
 
         for (auto system : m_Systems)
         {
@@ -159,8 +161,10 @@ namespace EVA::ECS
 
     void Engine::AddComponent(Entity& entity, ComponentType type, const Byte* data)
     {
+        if (!IsAlive(entity))
+            return;
+
         const auto& loc = m_EntityLocations[entity.index];
-        ECS_ASSERT(entity.id == loc.entityId);
         Archetype& oldArchetype = GetArchetype(loc.archetype);
 
         // Already there: overwrite the data in place. Moving the entity into its own archetype corrupts its location.
@@ -189,8 +193,10 @@ namespace EVA::ECS
 
     void Engine::RemoveComponent(Entity& entity, ComponentType type)
     {
+        if (!IsAlive(entity))
+            return;
+
         const auto& loc = m_EntityLocations[entity.index];
-        ECS_ASSERT(entity.id == loc.entityId);
         Archetype& oldArchetype = GetArchetype(loc.archetype);
 
         if (!oldArchetype.GetComponents().Contains(type))
@@ -214,8 +220,8 @@ namespace EVA::ECS
 
     Byte* Engine::GetComponent(const Entity& entity, const ComponentType type)
     {
+        ECS_ASSERT(IsAlive(entity));
         const auto& loc = m_EntityLocations[entity.index];
-        ECS_ASSERT(entity.id == loc.entityId);
         return GetArchetype(loc.archetype).GetComponent(type, loc.chunk, loc.position);
     }
 
