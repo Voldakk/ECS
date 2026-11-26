@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <stack>
 #include <unordered_map>
@@ -64,6 +66,15 @@ namespace EVA::ECS
       private:
         Index m_EntityIdCounter;
         Index m_EntityCount;
+
+        // CommandQueues create placeholders from worker threads (ProcessWithCQ), so allocating ids and location indices
+        // is locked. New indices are handed out from m_NextLocationIndex; m_EntityLocations only grows when the entity
+        // is actually created (on the executing thread), so readers on other threads never see it reallocate.
+        std::unique_ptr<std::mutex> m_AllocationMutex = std::make_unique<std::mutex>(); // unique_ptr keeps Engine movable
+        Index m_NextLocationIndex = 0;
+
+        Index AllocateLocationIndex();
+        void SetLocation(Index index, const EntityLocation& location);
 
         std::vector<EntityLocation> m_EntityLocations;
         std::stack<Index> m_FreeEntetyLocationIndices;

@@ -2,6 +2,10 @@
 
 #include "test.hpp"
 
+#include <algorithm>
+#include <thread>
+#include <vector>
+
 namespace EVA::ECS
 {
     TEST(Engine, CreateEntity)
@@ -672,5 +676,106 @@ namespace EVA::ECS
                 ASSERT_EQ(e.id, e.index);
             }
         }
+    }
+    TEST(Engine, AddExistingComponent)
+    {
+        // Adding a component the entity already has overwrites it in place. It used to move the entity into its own
+        // archetype, which left the last entity's location pointing past the end.
+        Engine engine;
+        Entity a = engine.CreateEntity();
+        Entity b = engine.CreateEntity();
+        engine.AddComponent(a, Position(1, 2));
+        engine.AddComponent(b, Position(3, 4));
+
+        engine.AddComponent(b, Position(5, 6)); // b is the archetype's last entity
+        engine.AddComponent(a, Position(7, 8));
+
+        EXPECT_EQ(engine.GetComponent<Position>(a), Position(7, 8));
+        EXPECT_EQ(engine.GetComponent<Position>(b), Position(5, 6));
+
+        EntityIterator<Entity, Position> it(engine.GetArchetypes<Position>());
+        EXPECT_EQ(it.Count(), 2);
+        for (auto [e, p] : it)
+        {
+            EXPECT_EQ(&engine.GetComponent<Position>(e), &p);
+        }
+
+        engine.RemoveComponent<Velocity>(a); // Not there: nothing happens
+        EXPECT_EQ(engine.GetComponent<Position>(a), Position(7, 8));
+    }
+
+    TEST(Engine, ConcurrentPlaceholders)
+    {
+        // Command queues create placeholders from worker threads
+        Engine engine;
+        constexpr size_t threads = 8;
+        constexpr size_t per     = 2000;
+
+        // Free some indices first, so both the free list and new indices are used
+        std::vector<Entity> initial;
+        for (size_t i = 0; i < 1000; i++)
+            initial.push_back(engine.CreateEntity(ComponentList::Create<Position>()));
+        for (size_t i = 0; i < initial.size(); i += 2)
+            engine.DeleteEntity(initial[i]);
+
+        std::vector<std::vector<Entity>> created(threads);
+        std::vector<std::thread> workers;
+        for (size_t t = 0; t < threads; t++)
+        {
+            workers.emplace_back(
+              [&, t]
+              {
+                  for (size_t i = 0; i < per; i++)
+                      created[t].push_back(engine.CreateEntityPlaceholder());
+              });
+        }
+        for (auto& w : workers)
+            w.join();
+
+        std::vector<Index> indices;
+        std::vector<EntityId> ids;
+        for (auto& list : created)
+        {
+            for (auto e : list)
+            {
+                indices.push_back(e.index);
+                ids.push_back(e.id);
+                engine.CreateEntityFromPlaceholder(e, ComponentList::Create<Position>());
+            }
+        }
+
+        std::sort(indices.begin(), indices.end());
+        std::sort(ids.begin(), ids.end());
+        EXPECT_TRUE(std::adjacent_find(indices.begin(), indices.end()) == indices.end());
+        EXPECT_TRUE(std::adjacent_find(ids.begin(), ids.end()) == ids.end());
+
+        EntityIterator<Entity, Position> it(engine.GetArchetypes<Position>());
+        EXPECT_EQ(it.Count(), 500 + threads * per);
+        for (auto [e, p] : it)
+        {
+            EXPECT_EQ(&engine.GetComponent<Position>(e), &p);
+        }
+    }
+
+    TEST(Engine, DeleteLastEntity)
+    {
+        // Deleting an archetype's last entity must not write a location for the deleted handle
+        Engine engine;
+        Entity a = engine.CreateEntity(ComponentList::Create<Position>());
+        Entity b = engine.CreateEntity(ComponentList::Create<Position>());
+        engine.DeleteEntity(b);
+        Entity c = engine.CreateEntity(ComponentList::Create<Position>());
+        EXPECT_EQ(c.index, b.index); // Reused
+        engine.GetComponent<Position>(a) = Position(1, 1);
+        engine.GetComponent<Position>(c) = Position(2, 2);
+
+        EntityIterator<Entity, Position> it(engine.GetArchetypes<Position>());
+        EXPECT_EQ(it.Count(), 2);
+        for (auto [e, p] : it)
+        {
+            EXPECT_EQ(&engine.GetComponent<Position>(e), &p);
+        }
+        EXPECT_EQ(engine.GetComponent<Position>(a), Position(1, 1));
+        EXPECT_EQ(engine.GetComponent<Position>(c), Position(2, 2));
     }
 } // namespace EVA::ECS

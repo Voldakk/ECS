@@ -1,5 +1,7 @@
 #include "Engine.hpp"
 
+#include <cstring>
+
 namespace EVA::ECS
 {
     Engine::Engine() : m_EntityIdCounter(0), m_EntityCount(0) {}
@@ -8,30 +10,40 @@ namespace EVA::ECS
 
     Entity Engine::CreateEntity(const ComponentList& components) { return CreateEntity(components, nullptr); }
 
-    Entity Engine::CreateEntity(const ComponentList& components, const Byte* data)
+    Index Engine::AllocateLocationIndex()
     {
-        size_t index = m_EntityLocations.size();
+        // Caller holds m_AllocationMutex
         if (!m_FreeEntetyLocationIndices.empty())
         {
-            index = m_FreeEntetyLocationIndices.top();
+            const Index index = m_FreeEntetyLocationIndices.top();
             m_FreeEntetyLocationIndices.pop();
+            return index;
         }
+        return m_NextLocationIndex++;
+    }
 
-        auto entity  = GetNextEntity();
-        entity.index = index;
+    void Engine::SetLocation(Index index, const EntityLocation& location)
+    {
+        if (index >= m_EntityLocations.size())
+        {
+            m_EntityLocations.resize(index + 1, EntityLocation(0, 0, 0, 0));
+        }
+        m_EntityLocations[index] = location;
+    }
+
+    Entity Engine::CreateEntity(const ComponentList& components, const Byte* data)
+    {
+        Entity entity;
+        {
+            std::scoped_lock lock(*m_AllocationMutex);
+            const Index index = AllocateLocationIndex();
+            entity            = GetNextEntity();
+            entity.index      = index;
+        }
 
         auto [archetypeIndex, archetype] = GetOrCreateArchetype(components);
         auto [chunk, position]           = data == nullptr ? archetype.CreateEntity(entity) : archetype.CreateEntity(entity, data);
-        EntityLocation loc{ archetypeIndex, chunk, position, entity.id };
-
-        if (index == m_EntityLocations.size())
-        {
-            m_EntityLocations.emplace_back(loc);
-        }
-        else
-        {
-            m_EntityLocations[index] = loc;
-        }
+        SetLocation(entity.index, EntityLocation(archetypeIndex, chunk, position, entity.id));
 
         for (auto system : m_Systems)
         {
@@ -43,27 +55,12 @@ namespace EVA::ECS
 
     Entity Engine::CreateEntityPlaceholder()
     {
-        size_t index = m_EntityLocations.size();
-        if (!m_FreeEntetyLocationIndices.empty())
-        {
-            index = m_FreeEntetyLocationIndices.top();
-            m_FreeEntetyLocationIndices.pop();
-        }
-
-        auto entity  = GetNextEntity();
-        entity.index = index;
-
-        EntityLocation loc{ 0, 0, 0, entity.id };
-
-        if (index == m_EntityLocations.size())
-        {
-            m_EntityLocations.emplace_back(loc);
-        }
-        else
-        {
-            m_EntityLocations[index] = loc;
-        }
-
+        // Called from worker threads. Only the id and index are reserved here; the location is written when the
+        // command queue creates the entity.
+        std::scoped_lock lock(*m_AllocationMutex);
+        const Index index = AllocateLocationIndex();
+        auto entity       = GetNextEntity();
+        entity.index      = index;
         return entity;
     }
 
@@ -76,8 +73,7 @@ namespace EVA::ECS
     {
         auto [archetypeIndex, archetype] = GetOrCreateArchetype(components);
         auto [chunk, position]           = data == nullptr ? archetype.CreateEntity(entity) : archetype.CreateEntity(entity, data);
-        EntityLocation loc{ archetypeIndex, chunk, position, entity.id };
-        m_EntityLocations[entity.index] = loc;
+        SetLocation(entity.index, EntityLocation(archetypeIndex, chunk, position, entity.id));
 
         for (auto system : m_Systems)
         {
@@ -99,9 +95,17 @@ namespace EVA::ECS
 
         Archetype& archetype = GetArchetype(loc.archetype);
         auto moved           = archetype.DestroyEntity(loc.chunk, loc.position);
+
+        // When the deleted entity was the archetype's last one, "moved" is the deleted entity itself; updating its
+        // location would make the dead handle look alive again
+        if (moved.index != entity.index)
+        {
+            m_EntityLocations[moved.index] = EntityLocation(loc.archetype, loc.chunk, loc.position, moved.id);
+        }
+
+        std::scoped_lock lock(*m_AllocationMutex);
         m_FreeEntetyLocationIndices.push(entity.index);
         m_EntityCount--;
-        m_EntityLocations[moved.index] = EntityLocation(loc.archetype, loc.chunk, loc.position, moved.id);
     }
 
     std::optional<Index> Engine::GetArchetypeIndex(const ComponentList& components) const
@@ -159,6 +163,16 @@ namespace EVA::ECS
         ECS_ASSERT(entity.id == loc.entityId);
         Archetype& oldArchetype = GetArchetype(loc.archetype);
 
+        // Already there: overwrite the data in place. Moving the entity into its own archetype corrupts its location.
+        if (oldArchetype.GetComponents().Contains(type))
+        {
+            if (data)
+            {
+                std::memcpy(oldArchetype.GetComponent(type, loc.chunk, loc.position), data, ComponentMap::s_Info[type.Get()].size);
+            }
+            return;
+        }
+
         ComponentList types = oldArchetype.GetComponents();
         types.Add(type);
         auto [newArchetypeIndex, newArchetype] = GetOrCreateArchetype(types);
@@ -178,6 +192,11 @@ namespace EVA::ECS
         const auto& loc = m_EntityLocations[entity.index];
         ECS_ASSERT(entity.id == loc.entityId);
         Archetype& oldArchetype = GetArchetype(loc.archetype);
+
+        if (!oldArchetype.GetComponents().Contains(type))
+        {
+            return;
+        }
 
         ComponentList types = oldArchetype.GetComponents();
         types.Remove(type);
