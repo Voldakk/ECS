@@ -140,4 +140,33 @@ namespace EVA::ECS
             EXPECT_EQ(p.y, -100 + (int)e.id * 100);
         }
     }
+
+    // A system freeing a resource held in a component reads it in OnEntityDestroyed, so the entity must still be alive
+    TEST(System, OnEntityDestroyedSeesComponents)
+    {
+        static int s_SeenX     = 0;
+        static bool s_WasAlive = false;
+        class TestSystem : public System
+        {
+          public:
+            virtual void OnEntityDestroyed(Entity e) override
+            {
+                s_WasAlive = GetEngine().IsAlive(e);
+                auto pos   = GetEngine().TryGetComponent<Position>(e);
+                if (pos)
+                    s_SeenX = pos->x;
+            }
+        };
+
+        Engine engine;
+        engine.AddSystem<TestSystem>();
+
+        const Entity e = engine.CreateEntity(ComponentList::Create<Position>());
+        engine.GetComponent<Position>(e).x = 42;
+        engine.DeleteEntity(e);
+
+        EXPECT_TRUE(s_WasAlive);
+        EXPECT_EQ(s_SeenX, 42);
+        EXPECT_FALSE(engine.IsAlive(e));
+    }
 } // namespace EVA::ECS

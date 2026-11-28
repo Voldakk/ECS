@@ -87,13 +87,15 @@ namespace EVA::ECS
         if (!IsAlive(entity))
             return;
 
-        auto& loc    = m_EntityLocations[entity.index];
-        loc.entityId = NullEntityId;
-
+        // The systems are told while the entity is still alive, so they can read its components (e.g. to free a handle
+        // stored in one). Marking it dead first made TryGetComponent return nothing in the callback.
         for (auto system : m_Systems)
         {
             system->OnEntityDestroyed(entity);
         }
+
+        auto& loc    = m_EntityLocations[entity.index];
+        loc.entityId = NullEntityId;
 
         Archetype& archetype = GetArchetype(loc.archetype);
         auto moved           = archetype.DestroyEntity(loc.chunk, loc.position);
