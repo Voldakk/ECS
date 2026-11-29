@@ -3,8 +3,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <stack>
+#include <span>
 #include <unordered_map>
+#include <vector>
 
 #include "Archetype.hpp"
 #include "Component.hpp"
@@ -73,6 +74,32 @@ namespace EVA::ECS
 
         void UpdateSystems();
 
+        // Snapshots
+        //
+        // Serialize writes the complete state of the entities: every archetype in creation order (empty ones included)
+        // with its chunk count, every entity in iteration order with its id, index and component bytes, the id counter,
+        // every location slot (live or free) and the free slot list in order. Deserialize rebuilds exactly that state in
+        // an empty engine, so the restored engine iterates in the same order, gives every handle the same meaning, and
+        // hands out the same ids and indices to entities created afterwards. Systems are not part of it.
+        //
+        // Components are copied as bytes, so they must be plain data without pointers (entity handles are fine). A
+        // snapshot only loads into the same build: the component types (ids, names and sizes) must match, which
+        // Deserialize checks.
+        //
+        // Entities in archetypes containing any of `exclude` are left out, as if they had been deleted just before the
+        // snapshot: their slots are written free (pushed onto the free list in iteration order) and their archetypes are
+        // kept, empty, so the archetype order is unchanged. Use it for state that only one process has.
+        //
+        // Serialize fails (returns false, writes nothing) while placeholders from a command queue are waiting to be
+        // created, since they have ids and slots but no data yet.
+        bool Serialize(std::vector<Byte>& out, const ComponentList& exclude = {}) const;
+
+        // Fails (returns false and leaves the engine empty) if the engine isn't empty, or the data is malformed or from
+        // another build. With `notifySystems`, every system gets OnEntityCreated for every restored entity, in iteration
+        // order, after all of them exist (so a callback can look up other entities), e.g. to allocate a per-entity
+        // resource. The callbacks may change the restored components, such as a handle into a system's own table.
+        bool Deserialize(std::span<const Byte> data, bool notifySystems = true);
+
       private:
         Index m_EntityIdCounter;
         Index m_EntityCount;
@@ -87,7 +114,8 @@ namespace EVA::ECS
         void SetLocation(Index index, const EntityLocation& location);
 
         std::vector<EntityLocation> m_EntityLocations;
-        std::stack<Index> m_FreeEntetyLocationIndices;
+        // Used as a stack: the last freed slot is reused first. A vector, so snapshots can read it in order.
+        std::vector<Index> m_FreeEntetyLocationIndices;
 
         ArchetypeMap m_ArchetypeMap;
         std::vector<Archetype> m_Archetypes;
@@ -95,6 +123,9 @@ namespace EVA::ECS
         std::vector<std::shared_ptr<System>> m_Systems;
 
         Entity GetNextEntity();
+
+        // Back to a new engine's state (systems are kept)
+        void ClearEntities();
 
         Archetype& CreateArchetype(const ComponentList& components);
         std::pair<Index, Archetype&> GetOrCreateArchetype(const ComponentList& components);

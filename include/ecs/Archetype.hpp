@@ -24,6 +24,10 @@ namespace EVA::ECS
         inline Index EntityCount() const { return m_EntityCount; }
         inline Index ChunkCount() const { return m_Chunks.size(); }
         inline Index ActiveChunkIndex() const { return m_ActiveChunkIndex; }
+
+        // Adds empty chunks at the end until there are `count`, without changing which chunk new entities go into.
+        // Chunks are never freed, so restoring a snapshot uses this to give the archetype its original chunk count.
+        void ReserveChunks(Index count);
         inline const ArchetypeInfo& GetInfo() const { return m_ArchetypeInfo; }
         inline const ComponentList& GetComponents() const { return m_Components; }
 

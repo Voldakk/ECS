@@ -14,6 +14,14 @@ namespace EVA::ECS
         m_ActiveChunkIndex = m_Chunks.size() - 1;
     }
 
+    void Archetype::ReserveChunks(Index count)
+    {
+        while (m_Chunks.size() < count)
+        {
+            m_Chunks.push_back(std::make_shared<ArchetypeChunk>(m_ArchetypeInfo));
+        }
+    }
+
     void Archetype::ReserveChunk()
     {
         if (m_Chunks[m_ActiveChunkIndex]->Full())
