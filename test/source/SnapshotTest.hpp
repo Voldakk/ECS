@@ -155,6 +155,30 @@ namespace EVA::ECS
         EXPECT_TRUE(data == again);
     }
 
+    // Loading over a used engine: ClearEntities, then Deserialize, gives the same state as loading into a new engine
+    TEST(Snapshot, ClearThenLoad)
+    {
+        Engine original;
+        SnapshotTest::BuildEngine(original);
+
+        std::vector<Byte> data;
+        ASSERT_TRUE(original.Serialize(data));
+
+        Engine reused;
+        SnapshotTest::BuildEngine(reused);
+        reused.CreateEntityFromComponents(Position(9, 9));
+        EXPECT_FALSE(reused.Deserialize(data)); // Not empty
+        reused.ClearEntities();
+        EXPECT_EQ(reused.EntityCount(), 0);
+        EXPECT_EQ(reused.ArchetypeCount(), 0);
+        ASSERT_TRUE(reused.Deserialize(data));
+
+        EXPECT_TRUE(SnapshotTest::SameEntities(original, reused));
+        std::vector<Byte> again;
+        ASSERT_TRUE(reused.Serialize(again));
+        EXPECT_TRUE(data == again);
+    }
+
     TEST(Snapshot, SameHandlesAfterwards)
     {
         Engine original;

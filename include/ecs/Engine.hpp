@@ -94,11 +94,16 @@ namespace EVA::ECS
         // created, since they have ids and slots but no data yet.
         bool Serialize(std::vector<Byte>& out, const ComponentList& exclude = {}) const;
 
-        // Fails (returns false and leaves the engine empty) if the engine isn't empty, or the data is malformed or from
-        // another build. With `notifySystems`, every system gets OnEntityCreated for every restored entity, in iteration
+        // Fails (returns false) if the engine isn't empty, leaving it as it was, or if the data is malformed or from
+        // another build, leaving it empty. With `notifySystems`, every system gets OnEntityCreated for every restored entity, in iteration
         // order, after all of them exist (so a callback can look up other entities), e.g. to allocate a per-entity
         // resource. The callbacks may change the restored components, such as a handle into a system's own table.
         bool Deserialize(std::span<const Byte> data, bool notifySystems = true);
+
+        // Removes every entity and archetype: back to a new engine's state, with the systems kept. Systems are not
+        // notified (no OnEntityDestroyed), so a system that keeps per-entity resources must drop them itself. Used to
+        // load a snapshot into an engine whose systems are already set up.
+        void ClearEntities();
 
       private:
         Index m_EntityIdCounter;
@@ -123,9 +128,6 @@ namespace EVA::ECS
         std::vector<std::shared_ptr<System>> m_Systems;
 
         Entity GetNextEntity();
-
-        // Back to a new engine's state (systems are kept)
-        void ClearEntities();
 
         Archetype& CreateArchetype(const ComponentList& components);
         std::pair<Index, Archetype&> GetOrCreateArchetype(const ComponentList& components);
