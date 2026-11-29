@@ -127,14 +127,17 @@ namespace EVA::ECS
 
     Archetype& Engine::GetArchetype(Index index) { return m_Archetypes[index]; }
 
+    // Both overloads visit archetypes in creation order (the m_Archetypes vector), not m_ArchetypeMap's order. An
+    // unordered_map's iteration order depends on its bucket layout, which changes with every archetype ever created, so
+    // one extra archetype (an entity type only one process has) reordered iteration over all the others.
     std::vector<Archetype*> Engine::GetArchetypes(const ComponentList& components, bool allowEmpty)
     {
         std::vector<Archetype*> archetypes;
-        for (auto [key, value] : m_ArchetypeMap)
+        for (auto& archetype : m_Archetypes)
         {
-            if (key.Contains(components) && (allowEmpty || m_Archetypes[value].EntityCount() > 0))
+            if (archetype.GetComponents().Contains(components) && (allowEmpty || archetype.EntityCount() > 0))
             {
-                archetypes.push_back(&m_Archetypes[value]);
+                archetypes.push_back(&archetype);
             }
         }
         return archetypes;
@@ -143,18 +146,19 @@ namespace EVA::ECS
     std::vector<Archetype*> Engine::GetArchetypes(const ComponentFilter& filter, bool allowEmpty)
     {
         std::vector<Archetype*> archetypes;
-        for (auto [key, value] : m_ArchetypeMap)
+        for (auto& archetype : m_Archetypes)
         {
-            if (!allowEmpty && m_Archetypes[value].EntityCount() == 0)
+            if (!allowEmpty && archetype.EntityCount() == 0)
                 continue;
 
+            const auto& key = archetype.GetComponents();
             if (!key.Contains(filter.GetCompulsory()))
                 continue;
 
             if (filter.GetExcluded().ContainsAny(key))
                 continue;
 
-            archetypes.push_back(&m_Archetypes[value]);
+            archetypes.push_back(&archetype);
         }
         return archetypes;
     }
