@@ -4,6 +4,7 @@
 #include "ComponentTest.hpp"
 #include "CoreTest.hpp"
 #include "EngineTest.hpp"
+#include "ProcessTest.hpp"
 #include "SnapshotTest.hpp"
 #include "SystemTest.hpp"
 

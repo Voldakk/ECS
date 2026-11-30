@@ -52,6 +52,8 @@ namespace EVA::ECS
         void Execute();
         void Clear();
 
+        bool BelongsTo(const Engine& engine) const { return &m_Engine == &engine; }
+
       private:
         template <typename... T> void AddData(const T&... items);
         template <typename... T> void AddComponentData(const T&... items);

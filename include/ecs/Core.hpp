@@ -38,6 +38,9 @@ namespace EVA::ECS
     static_assert(sizeof(Byte) == 1);
     constexpr size_t DefaultChunkSize        = 1024*128;
     constexpr size_t DefaultCommandQueueSize = 1024*32;
+    // Process, ProcessWithCQ and Split give each range at least this many entities. Starting a parallel loop costs about
+    // 10-20 us, more than processing a few dozen entities, so fewer entities than this run as one range on the calling thread.
+    constexpr size_t MinParallelChunk = 32;
 
     template <typename T> inline Byte* ToBytes(T& value) { return reinterpret_cast<Byte*>(&value); }
     template <typename T> inline Byte* ToBytes(T* value) { return reinterpret_cast<Byte*>(value); }

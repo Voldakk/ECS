@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Archetype.hpp"
+#include "CommandQueue.hpp"
 #include "Component.hpp"
 #include "Core.hpp"
 #include "System.hpp"
@@ -105,6 +106,12 @@ namespace EVA::ECS
         // load a snapshot into an engine whose systems are already set up.
         void ClearEntities();
 
+        // Command queues for ProcessWithCQ, kept between calls so their buffers aren't allocated again. AcquireQueues
+        // hands out `count` queues after the ones already in use (a nested ProcessWithCQ, e.g. from a command, gets its own);
+        // ReleaseQueues gives them back, last acquired first. Not thread-safe: call from the thread that runs the loop.
+        std::span<std::unique_ptr<CommandQueue>> AcquireQueues(size_t count);
+        void ReleaseQueues(size_t count);
+
       private:
         Index m_EntityIdCounter;
         Index m_EntityCount;
@@ -127,10 +134,31 @@ namespace EVA::ECS
 
         std::vector<std::shared_ptr<System>> m_Systems;
 
+        std::vector<std::unique_ptr<CommandQueue>> m_QueuePool;
+        size_t m_QueuesInUse = 0;
+
         Entity GetNextEntity();
 
         Archetype& CreateArchetype(const ComponentList& components);
         std::pair<Index, Archetype&> GetOrCreateArchetype(const ComponentList& components);
+    };
+
+    // A command queue from the engine's pool for the current scope, instead of constructing one (which allocates its
+    // buffer). Commands not executed when it goes out of scope are dropped, as with a queue of its own.
+    class PooledCommandQueue
+    {
+      public:
+        explicit PooledCommandQueue(Engine& engine) : m_Engine(engine), m_Queue(*engine.AcquireQueues(1)[0]) {}
+        ~PooledCommandQueue() { m_Engine.ReleaseQueues(1); }
+
+        PooledCommandQueue(const PooledCommandQueue&)            = delete;
+        PooledCommandQueue& operator=(const PooledCommandQueue&) = delete;
+
+        CommandQueue& Get() { return m_Queue; }
+
+      private:
+        Engine& m_Engine;
+        CommandQueue& m_Queue;
     };
 
     template <typename... T> inline EntityIterator<Entity, T...> Engine::GetEntityIterator()

@@ -328,6 +328,35 @@ namespace EVA::ECS
         }
     }
 
+    std::span<std::unique_ptr<CommandQueue>> Engine::AcquireQueues(size_t count)
+    {
+        const size_t first = m_QueuesInUse;
+        m_QueuesInUse += count;
+        while (m_QueuePool.size() < m_QueuesInUse)
+        {
+            m_QueuePool.push_back(std::make_unique<CommandQueue>(*this));
+        }
+        // A moved engine keeps its pool, whose queues still point at the engine they were made for
+        for (size_t i = first; i < m_QueuesInUse; ++i)
+        {
+            if (!m_QueuePool[i]->BelongsTo(*this))
+            {
+                m_QueuePool[i] = std::make_unique<CommandQueue>(*this);
+            }
+        }
+        return std::span(m_QueuePool).subspan(first, count);
+    }
+
+    void Engine::ReleaseQueues(size_t count)
+    {
+        ECS_ASSERT(count <= m_QueuesInUse);
+        m_QueuesInUse -= count;
+        for (size_t i = m_QueuesInUse; i < m_QueuesInUse + count; ++i)
+        {
+            m_QueuePool[i]->Clear();
+        }
+    }
+
     void Engine::ClearEntities()
     {
         std::scoped_lock lock(*m_AllocationMutex);

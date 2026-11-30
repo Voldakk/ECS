@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <execution>
 #include <thread>
 #include <vector>
@@ -51,11 +52,12 @@ namespace EVA::ECS
         std::vector<Archetype*> m_Archetypes;
 
       public:
-        explicit EntityIterator(const std::vector<Archetype*>& archetypes) : m_Archetypes(archetypes)
+        explicit EntityIterator(std::vector<Archetype*> archetypes) : m_Archetypes(std::move(archetypes))
         {
             Index count = 0;
             CompIndices comp_indices;
 
+            m_Chunks.reserve(m_Archetypes.size());
             for (auto a : m_Archetypes)
             {
                 ((std::get<index_transform_t<T>>(comp_indices).index = a->GetInfo().GetComponentIndex(optional_inner_type_t<T>::GetType())), ...);
@@ -115,26 +117,33 @@ namespace EVA::ECS
         Iterator begin() { return Iterator(0, m_Chunks); }
         Iterator end() { return Iterator(Count(), m_Chunks); }
 
-        auto Split(size_t num_chunks)
+        // Splits the entities into at most `num_chunks` contiguous ranges of about equal size, in iteration order, each
+        // with at least `min_chunk_size` entities (except when there are fewer in all)
+        auto Split(size_t num_chunks, size_t min_chunk_size = MinParallelChunk)
         {
             std::vector<std::pair<Iterator, Iterator>> iterators;
-            size_t n          = Count();
-            size_t chunk_size = (n + num_chunks - 1) / num_chunks;
+            size_t n = Count();
+            if (n == 0)
+                return iterators;
 
-            for (size_t i = 0; i < n; i += chunk_size)
+            num_chunks = std::clamp<size_t>(n / std::max<size_t>(min_chunk_size, 1), 1, std::max<size_t>(num_chunks, 1));
+
+            // Range sizes differ by at most one
+            iterators.reserve(num_chunks);
+            for (size_t i = 0; i < num_chunks; ++i)
             {
-                auto b = Iterator(i, m_Chunks);
-                auto e = Iterator(i + std::min(chunk_size, n - i), m_Chunks);
-                iterators.emplace_back(b, e);
+                iterators.emplace_back(Iterator(i * n / num_chunks, m_Chunks), Iterator((i + 1) * n / num_chunks, m_Chunks));
             }
 
             return iterators;
         }
 
+        // Runs `func` on every entity, split into ranges by Split. The ranges run in parallel, or on the calling thread
+        // when there is only one.
         template <typename Func> void Process(size_t num_chunks, Func&& func)
         {
             auto iterators = Split(num_chunks);
-            std::for_each(std::execution::par_unseq, iterators.begin(), iterators.end(),
+            ForEachRange(iterators,
             [&](auto& range)
             {
                 EVA_ECS_PROFILE_SCOPE("Parallel");
@@ -145,23 +154,29 @@ namespace EVA::ECS
             });
         }
 
-        template <typename Func> void ProcessWithCQ(size_t num_chunks, Engine& engine, Func&& func)
+        // Like Process, with a command queue per range for structural changes. `func` gets the range's index (ranges are
+        // in iteration order) and its queue; the queues are executed in range order after every range is done. The
+        // queues come from the engine's pool, so their buffers are reused from call to call. (`EngineT` is Engine; a
+        // template parameter only because Engine isn't complete here.)
+        template <typename EngineT, typename Func> void ProcessWithCQ(size_t num_chunks, EngineT& engine, Func&& func)
         {
             auto iterators = Split(num_chunks);
-            std::vector<std::unique_ptr<CommandQueue>> queues(iterators.size());
+            if (iterators.empty())
+                return;
 
-            std::for_each(std::execution::par_unseq, iterators.begin(), iterators.end(),
+            auto queues = engine.AcquireQueues(iterators.size());
+
+            ForEachRange(iterators,
             [&](auto& range)
             {
                 EVA_ECS_PROFILE_SCOPE("Parallel");
-                size_t idx = &range - &iterators[0];
+                const size_t idx = &range - &iterators[0];
 
-                auto cq = std::make_unique<CommandQueue>(engine);
+                CommandQueue& cq = *queues[idx];
                 for (auto it = range.first; it != range.second; ++it)
                 {
-                    func(idx, *cq, *it);
+                    func(idx, cq, *it);
                 }
-                queues[idx] = std::move(cq);
             });
 
             {
@@ -171,8 +186,27 @@ namespace EVA::ECS
                     cq->Execute();
                 }
             }
+
+            engine.ReleaseQueues(iterators.size());
         }
 
+      private:
+        template <typename Ranges, typename Func> static void ForEachRange(Ranges& ranges, Func&& func)
+        {
+            if (ranges.size() <= 1)
+            {
+                for (auto& range : ranges)
+                {
+                    func(range);
+                }
+            }
+            else
+            {
+                std::for_each(std::execution::par_unseq, ranges.begin(), ranges.end(), func);
+            }
+        }
+
+      public:
         class Iterator
         {
             Index m_Index;
