@@ -1,8 +1,10 @@
 #include "Engine.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 
 namespace EVA::ECS
 {
@@ -376,7 +378,7 @@ namespace EVA::ECS
     //   free list length, the free list (bottom of the stack first)
     //   archetype count, then per archetype in creation order: component count, component type ids (ascending), chunk
     //   count, active chunk index, entity count, then every entity in iteration order: its Entity (id, index) followed by
-    //   its components in type id order
+    //   its components in type id order (the order of the list before)
     bool Engine::Serialize(std::vector<Byte>& out, const ComponentList& exclude) const
     {
         std::scoped_lock lock(*m_AllocationMutex);
@@ -417,7 +419,8 @@ namespace EVA::ECS
         w.Write(SnapshotMagic);
         w.Write(SnapshotVersion);
 
-        // The component types, so a snapshot from another build is refused instead of misread
+        // The component types: another build matches them to its own by name (it may number them differently), and
+        // refuses the snapshot instead of misreading it if one is missing or has another size
         const uint64_t typeCount = ComponentMap::s_IdCounter;
         w.Write(typeCount);
         for (uint64_t t = 0; t < typeCount; t++)
@@ -508,23 +511,71 @@ namespace EVA::ECS
             return fail();
         }
 
-        // Same component types as this build
+        // The snapshot's component types, matched to this build's. A type's id is the order it was registered in, which
+        // follows static initialization, so another build of the same components can number them differently.
+        // - A snapshot whose type table is this build's (always so between processes of one build) keeps its ids.
+        // - Otherwise each type is matched by name: one with a name used by more than one type (in either table), one
+        //   this build doesn't have, or one with another size stays unmatched. Only an archetype that uses an unmatched
+        //   type refuses the snapshot.
         const auto typeCount = r.Read<uint64_t>();
-        if (!r.ok || typeCount != ComponentMap::s_IdCounter)
+        if (!r.ok || typeCount > data.size() / (2 * sizeof(uint64_t)))
         {
             return fail();
         }
+
+        const uint64_t ownCount = ComponentMap::s_IdCounter;
+        auto ownName            = [](uint64_t t) { return std::string_view(ComponentMap::s_Info[t].name ? ComponentMap::s_Info[t].name : ""); };
+
+        std::vector<std::string_view> names(typeCount);
+        std::vector<uint64_t> sizes(typeCount);
+        bool sameTypes = typeCount == ownCount;
         for (uint64_t t = 0; t < typeCount; t++)
         {
-            const auto size    = r.Read<uint64_t>();
+            sizes[t]           = r.Read<uint64_t>();
             const auto nameLen = r.Read<uint64_t>();
             const Byte* name   = r.ReadBytes(nameLen);
-            const auto& info   = ComponentMap::s_Info[t];
-            const std::string_view ownName = info.name ? info.name : "";
-            if (!name || size != info.size || std::string_view(reinterpret_cast<const char*>(name), nameLen) != ownName)
+            if (!name)
             {
                 return fail();
             }
+            names[t] = std::string_view(reinterpret_cast<const char*>(name), nameLen);
+            sameTypes &= t < ownCount && names[t] == ownName(t) && sizes[t] == ComponentMap::s_Info[t].size;
+        }
+
+        std::vector<std::optional<ComponentType>> types(typeCount); // This build's type for each of the snapshot's
+        if (sameTypes)
+        {
+            for (uint64_t t = 0; t < typeCount; t++)
+            {
+                types[t] = ComponentType(t);
+            }
+        }
+        else
+        {
+            std::unordered_map<std::string_view, uint64_t> ownByName, nameCount;
+            for (uint64_t t = 0; t < ownCount; t++)
+            {
+                ownByName[ownName(t)] = t;
+                nameCount[ownName(t)] += 2; // Counted twice, so a name in both tables once each ends up at 3
+            }
+            for (uint64_t t = 0; t < typeCount; t++)
+            {
+                nameCount[names[t]] += 1;
+            }
+            for (uint64_t t = 0; t < typeCount; t++)
+            {
+                const auto own = ownByName.find(names[t]);
+                if (nameCount[names[t]] == 3 && own != ownByName.end() && ComponentMap::s_Info[own->second].size == sizes[t])
+                {
+                    types[t] = ComponentType(own->second);
+                }
+            }
+        }
+
+        // Every stored entity starts with its Entity, read as this build's
+        if (std::ranges::find(types, std::optional(Entity::GetType())) == types.end())
+        {
+            return fail();
         }
 
         const auto idCounter     = r.Read<uint64_t>();
@@ -571,6 +622,9 @@ namespace EVA::ECS
         }
 
         Index entityCount = 0;
+        std::vector<ComponentType> storedOrder;
+        std::vector<size_t> storedAt;
+        std::vector<Byte> reorderBuffer;
         for (uint64_t a = 0; a < archetypeCount; a++)
         {
             const auto componentCount = r.Read<uint64_t>();
@@ -579,15 +633,18 @@ namespace EVA::ECS
                 return fail();
             }
 
+            // The components in the snapshot's order, which is the order of their bytes in a stored entity
             ComponentList components;
+            storedOrder.clear();
             for (uint64_t c = 0; c < componentCount; c++)
             {
-                const ComponentType type(r.Read<uint64_t>());
-                if (!r.ok || type.Get() >= typeCount || type == Entity::GetType() || components.Contains(type))
+                const auto id = r.Read<uint64_t>();
+                if (!r.ok || id >= typeCount || !types[id] || *types[id] == Entity::GetType() || components.Contains(*types[id]))
                 {
                     return fail();
                 }
-                components.Add(type);
+                components.Add(*types[id]);
+                storedOrder.push_back(*types[id]);
             }
             if (GetArchetypeIndex(components))
             {
@@ -607,8 +664,26 @@ namespace EVA::ECS
 
             Archetype& archetype       = CreateArchetype(components);
             const Index archetypeIndex = m_Archetypes.size() - 1;
-            const size_t entitySize    = archetype.GetInfo().entitySize;
+            const auto& info           = archetype.GetInfo();
+            const size_t entitySize    = info.entitySize; // The same in both orders: the sizes match
             archetype.ReserveChunks(chunkCount);
+
+            // Where each of this archetype's components (in this build's order) is in a stored entity. The orders differ
+            // only if the snapshot's build numbered the types differently.
+            bool reordered = false;
+            storedAt.assign(info.componentInfo.size(), 0);
+            for (size_t k = 1, offset = sizeof(Entity); k <= storedOrder.size(); k++)
+            {
+                const auto& type = storedOrder[k - 1];
+                const auto own   = *info.GetComponentIndex(type);
+                storedAt[own]    = offset;
+                offset += info.componentInfo[own].size;
+                reordered |= own != k;
+            }
+            if (reordered)
+            {
+                reorderBuffer.resize(entitySize - sizeof(Entity));
+            }
 
             for (uint64_t i = 0; i < count; i++)
             {
@@ -616,6 +691,18 @@ namespace EVA::ECS
                 if (!bytes)
                 {
                     return fail();
+                }
+
+                const Byte* componentBytes = bytes + sizeof(Entity);
+                if (reordered)
+                {
+                    Byte* out = reorderBuffer.data();
+                    for (size_t k = 1; k < info.componentInfo.size(); k++)
+                    {
+                        std::memcpy(out, bytes + storedAt[k], info.componentInfo[k].size);
+                        out += info.componentInfo[k].size;
+                    }
+                    componentBytes = reorderBuffer.data();
                 }
 
                 Entity entity;
@@ -628,7 +715,7 @@ namespace EVA::ECS
                     return fail();
                 }
 
-                auto [chunk, position] = archetype.CreateEntity(entity, bytes + sizeof(Entity));
+                auto [chunk, position] = archetype.CreateEntity(entity, componentBytes);
                 m_EntityLocations[entity.index] = EntityLocation(archetypeIndex, chunk, position, entity.id);
                 entityCount++;
             }

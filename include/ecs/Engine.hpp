@@ -83,9 +83,15 @@ namespace EVA::ECS
         // an empty engine, so the restored engine iterates in the same order, gives every handle the same meaning, and
         // hands out the same ids and indices to entities created afterwards. Systems are not part of it.
         //
-        // Components are copied as bytes, so they must be plain data without pointers (entity handles are fine). A
-        // snapshot only loads into the same build: the component types (ids, names and sizes) must match, which
-        // Deserialize checks.
+        // Components are copied as bytes, so they must be plain data without pointers (entity handles are fine).
+        //
+        // Component type ids follow registration order, which is static initialization order: the first source file
+        // (in link order) to use a component registers it. So two builds of the same components can number them
+        // differently. The snapshot lists its types, and Deserialize matches them to this build's by name, so it loads
+        // into any build that has every component its entities use, with the same name and size. The archetypes keep
+        // their creation order; each one's component layout follows this build's numbering. Types are matched by the
+        // name given to EVA_ECS_REGISTER_COMPONENT: a name two types share (in either build) can't be matched, except
+        // between builds with identical type tables.
         //
         // Entities in archetypes containing any of `exclude` are left out, as if they had been deleted just before the
         // snapshot: their slots are written free (pushed onto the free list in iteration order) and their archetypes are
@@ -95,8 +101,8 @@ namespace EVA::ECS
         // created, since they have ids and slots but no data yet.
         bool Serialize(std::vector<Byte>& out, const ComponentList& exclude = {}) const;
 
-        // Fails (returns false) if the engine isn't empty, leaving it as it was, or if the data is malformed or from
-        // another build, leaving it empty. With `notifySystems`, every system gets OnEntityCreated for every restored entity, in iteration
+        // Fails (returns false) if the engine isn't empty, leaving it as it was, or if the data is malformed or uses a
+        // component this build doesn't have (by name and size), leaving it empty. With `notifySystems`, every system gets OnEntityCreated for every restored entity, in iteration
         // order, after all of them exist (so a callback can look up other entities), e.g. to allocate a per-entity
         // resource. The callbacks may change the restored components, such as a handle into a system's own table.
         bool Deserialize(std::span<const Byte> data, bool notifySystems = true);

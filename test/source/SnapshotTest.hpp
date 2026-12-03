@@ -2,8 +2,11 @@
 
 #include "test.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace EVA::ECS
@@ -120,6 +123,195 @@ namespace EVA::ECS
             engine.DeleteEntity(lonely);
 
             return handles;
+        }
+
+        // A snapshot taken apart, so a test can write it as another build would (see the layout above
+        // Engine::Serialize)
+        struct Parsed
+        {
+            struct Type
+            {
+                uint64_t size;
+                std::string name;
+            };
+            struct StoredArchetype
+            {
+                std::vector<uint64_t> types; // In the order of their bytes in an entity
+                uint64_t chunks, active, count;
+                std::vector<Byte> entities;
+            };
+
+            uint32_t magic, version;
+            std::vector<Type> types;
+            std::vector<Byte> slots; // The id counter through the free list, kept as it is
+            std::vector<StoredArchetype> archetypes;
+
+            size_t EntitySize(const StoredArchetype& a) const
+            {
+                size_t size = sizeof(Entity);
+                for (const auto t : a.types)
+                    size += types[t].size;
+                return size;
+            }
+
+            uint64_t TypeId(std::string_view name) const
+            {
+                for (uint64_t t = 0; t < types.size(); t++)
+                    if (types[t].name == name)
+                        return t;
+                return ~0ull;
+            }
+        };
+
+        inline Parsed Parse(const std::vector<Byte>& data)
+        {
+            size_t pos = 0;
+            auto read  = [&]<typename T>(T& value)
+            {
+                std::memcpy(&value, data.data() + pos, sizeof(T));
+                pos += sizeof(T);
+            };
+            auto u64 = [&]()
+            {
+                uint64_t v;
+                read(v);
+                return v;
+            };
+
+            Parsed p;
+            read(p.magic);
+            read(p.version);
+            p.types.resize(u64());
+            for (auto& t : p.types)
+            {
+                t.size     = u64();
+                const auto len = u64();
+                t.name.assign(reinterpret_cast<const char*>(data.data() + pos), len);
+                pos += len;
+            }
+
+            const size_t slotsStart = pos;
+            u64(); // Id counter
+            u64(); // Next location
+            pos += u64() * sizeof(uint64_t); // Slots
+            pos += u64() * sizeof(uint64_t); // Free list
+            p.slots.assign(data.begin() + slotsStart, data.begin() + pos);
+
+            p.archetypes.resize(u64());
+            for (auto& a : p.archetypes)
+            {
+                a.types.resize(u64());
+                for (auto& t : a.types)
+                    t = u64();
+                a.chunks = u64();
+                a.active = u64();
+                a.count  = u64();
+                const size_t bytes = a.count * p.EntitySize(a);
+                a.entities.assign(data.begin() + pos, data.begin() + pos + bytes);
+                pos += bytes;
+            }
+            return p;
+        }
+
+        inline std::vector<Byte> Write(const Parsed& p)
+        {
+            std::vector<Byte> data;
+            auto write = [&]<typename T>(const T& value)
+            {
+                const auto* bytes = reinterpret_cast<const Byte*>(&value);
+                data.insert(data.end(), bytes, bytes + sizeof(T));
+            };
+
+            write(p.magic);
+            write(p.version);
+            write((uint64_t)p.types.size());
+            for (const auto& t : p.types)
+            {
+                write(t.size);
+                write((uint64_t)t.name.size());
+                data.insert(data.end(), reinterpret_cast<const Byte*>(t.name.data()), reinterpret_cast<const Byte*>(t.name.data()) + t.name.size());
+            }
+            data.insert(data.end(), p.slots.begin(), p.slots.end());
+            write((uint64_t)p.archetypes.size());
+            for (const auto& a : p.archetypes)
+            {
+                write((uint64_t)a.types.size());
+                for (const auto t : a.types)
+                    write(t);
+                write(a.chunks);
+                write(a.active);
+                write(a.count);
+                data.insert(data.end(), a.entities.begin(), a.entities.end());
+            }
+            return data;
+        }
+
+        // The snapshot as a build would write it that gives type t the id newId[t]: the type table, each archetype's
+        // type list (ascending) and every entity's component bytes are reordered to match. Ids newId leaves out are
+        // empty entries in the table, for the test to fill.
+        inline Parsed Renumber(const Parsed& p, const std::vector<uint64_t>& newId)
+        {
+            Parsed out = p;
+            out.types.assign(*std::ranges::max_element(newId) + 1, Parsed::Type {});
+            for (uint64_t t = 0; t < p.types.size(); t++)
+                out.types[newId[t]] = p.types[t];
+
+            for (size_t i = 0; i < p.archetypes.size(); i++)
+            {
+                const auto& from = p.archetypes[i];
+                auto& to         = out.archetypes[i];
+
+                // Where each component is in an entity before
+                std::vector<size_t> offsets;
+                size_t offset = sizeof(Entity);
+                for (const auto t : from.types)
+                {
+                    offsets.push_back(offset);
+                    offset += p.types[t].size;
+                }
+
+                std::vector<size_t> order(from.types.size());
+                for (size_t k = 0; k < order.size(); k++)
+                    order[k] = k;
+                std::ranges::sort(order, [&](size_t a, size_t b) { return newId[from.types[a]] < newId[from.types[b]]; });
+
+                to.types.clear();
+                for (const auto k : order)
+                    to.types.push_back(newId[from.types[k]]);
+
+                const size_t size = p.EntitySize(from);
+                to.entities.clear();
+                for (uint64_t e = 0; e < from.count; e++)
+                {
+                    const Byte* entity = from.entities.data() + e * size;
+                    to.entities.insert(to.entities.end(), entity, entity + sizeof(Entity));
+                    for (const auto k : order)
+                        to.entities.insert(to.entities.end(), entity + offsets[k], entity + offsets[k] + p.types[from.types[k]].size);
+                }
+            }
+            return out;
+        }
+
+        // Every id in reverse, after one id for a type this build doesn't have: as if a component had been removed, and
+        // every file had linked in the opposite order
+        inline Parsed OtherBuild(const Parsed& p)
+        {
+            std::vector<uint64_t> newId(p.types.size());
+            for (uint64_t t = 0; t < p.types.size(); t++)
+                newId[t] = p.types.size() - t;
+            auto other     = Renumber(p, newId);
+            other.types[0] = Parsed::Type {.size = 12, .name = "RemovedComponent"};
+            return other;
+        }
+
+        // Loads into a new engine: 1 if it loads, 0 if it is refused and the engine is left empty, -1 if it is refused
+        // and something is left behind
+        inline int Loads(const Parsed& p)
+        {
+            Engine engine;
+            if (engine.Deserialize(Write(p)))
+                return 1;
+            return engine.EntityCount() == 0 && engine.ArchetypeCount() == 0 ? 0 : -1;
         }
     } // namespace SnapshotTest
 
@@ -366,5 +558,86 @@ namespace EVA::ECS
         EXPECT_TRUE(refused.empty());
         pending.CreateEntityFromPlaceholder(placeholder, ComponentList::Create<Position>());
         EXPECT_TRUE(pending.Serialize(refused));
+    }
+
+    // A snapshot from a build that numbers the component types differently loads by name, into the same state
+    TEST(Snapshot, OtherTypeNumbering)
+    {
+        Engine original;
+        const auto handles = SnapshotTest::BuildEngine(original);
+        std::vector<Byte> data;
+        ASSERT_TRUE(original.Serialize(data));
+
+        const auto parsed = SnapshotTest::Parse(data);
+        ASSERT_TRUE(SnapshotTest::Write(parsed) == data); // The test reads the format right
+        const auto other = SnapshotTest::Write(SnapshotTest::OtherBuild(parsed));
+        EXPECT_FALSE(other == data);
+
+        Engine restored;
+        ASSERT_TRUE(restored.Deserialize(other));
+        EXPECT_TRUE(SnapshotTest::SameEntities(original, restored));
+        for (const auto& h : handles)
+        {
+            EXPECT_EQ(original.IsAlive(h), restored.IsAlive(h));
+        }
+
+        // Written again, it is this build's snapshot
+        std::vector<Byte> again;
+        ASSERT_TRUE(restored.Serialize(again));
+        EXPECT_TRUE(data == again);
+
+        // And it carries on the same way
+        for (int i = 0; i < 30; i++)
+        {
+            auto a = original.CreateEntityFromComponents(Velocity(i, 1), IntComp(i), Position(i, 2));
+            auto b = restored.CreateEntityFromComponents(Velocity(i, 1), IntComp(i), Position(i, 2));
+            EXPECT_EQ(a.id, b.id);
+            original.AddComponent(a, Comp3 {});
+            restored.AddComponent(b, Comp3 {});
+        }
+        EXPECT_TRUE(SnapshotTest::SameEntities(original, restored));
+    }
+
+    // Matching by name: a type the entities use must exist here, under a name no other type has, with the same size;
+    // the types they don't use don't matter
+    TEST(Snapshot, TypeMatching)
+    {
+        Engine original;
+        SnapshotTest::BuildEngine(original);
+        std::vector<Byte> data;
+        ASSERT_TRUE(original.Serialize(data));
+        const auto other = SnapshotTest::OtherBuild(SnapshotTest::Parse(data));
+        EXPECT_EQ(SnapshotTest::Loads(other), 1);
+
+        // A type the entities use, renamed (or missing here)
+        auto renamed = other;
+        renamed.types[renamed.TypeId("Position")].name = "Location";
+        EXPECT_EQ(SnapshotTest::Loads(renamed), 0);
+
+        // With another size
+        auto resized = other;
+        resized.types[resized.TypeId("Velocity")].size += 4;
+        EXPECT_EQ(SnapshotTest::Loads(resized), 0);
+
+        // A name two of the snapshot's types share
+        auto shared = other;
+        shared.types[shared.TypeId("Comp4")].name = "Position";
+        EXPECT_EQ(SnapshotTest::Loads(shared), 0);
+
+        // No Entity type to read the handles with
+        auto noEntity = other;
+        noEntity.types[noEntity.TypeId("Entity")].name = "Handle";
+        EXPECT_EQ(SnapshotTest::Loads(noEntity), 0);
+
+        // Types no archetype uses may be missing or different
+        auto unused = other;
+        unused.types[unused.TypeId("Comp4")].name = "Comp4Before";
+        unused.types[unused.TypeId("Comp5")].size = 99;
+        EXPECT_EQ(SnapshotTest::Loads(unused), 1);
+
+        // The same build's table with a change in an unused type: matched by name too
+        auto sameBuild = SnapshotTest::Parse(data);
+        sameBuild.types[sameBuild.TypeId("Comp5")].name = "Comp5Before";
+        EXPECT_EQ(SnapshotTest::Loads(sameBuild), 1);
     }
 } // namespace EVA::ECS
