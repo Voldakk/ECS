@@ -202,7 +202,8 @@ namespace EVA::ECS
             }
             else
             {
-                std::for_each(std::execution::par_unseq, ranges.begin(), ranges.end(), func);
+                // Not par_unseq: that forbids what the bodies do (they lock, and allocate in the command queue)
+                std::for_each(std::execution::par, ranges.begin(), ranges.end(), func);
             }
         }
 
