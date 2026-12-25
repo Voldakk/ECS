@@ -1,7 +1,6 @@
 #pragma once
 
 #include <algorithm>
-#include <execution>
 #include <thread>
 #include <vector>
 
@@ -9,6 +8,21 @@
 #include "CommandQueue.hpp"
 #include "Component.hpp"
 #include "Core.hpp"
+
+// What runs `func` on every element of `ranges` in parallel, by reference (on the calling thread when there is only one).
+// Define it before including the ECS to run the loops on threads of your own, as EVA_ECS_FOR_EACH_RANGE(ranges, func).
+#ifndef EVA_ECS_FOR_EACH_RANGE
+#include <execution>
+// Not par_unseq: that forbids what the bodies do (they lock, and allocate in the command queue)
+#define EVA_ECS_FOR_EACH_RANGE(RANGES, FUNC)                                                                                               \
+    do                                                                                                                                     \
+    {                                                                                                                                      \
+        if (RANGES.size() <= 1)                                                                                                            \
+            std::for_each(RANGES.begin(), RANGES.end(), FUNC);                                                                             \
+        else                                                                                                                               \
+            std::for_each(std::execution::par, RANGES.begin(), RANGES.end(), FUNC);                                                        \
+    } while (false)
+#endif
 
 #ifndef EVA_ECS_PROFILE_FUNCTION
 #define EVA_ECS_PROFILE_FUNCTION()
@@ -142,16 +156,22 @@ namespace EVA::ECS
         // when there is only one.
         template <typename Func> void Process(size_t num_chunks, Func&& func)
         {
-            auto iterators = Split(num_chunks);
-            ForEachRange(iterators,
-            [&](auto& range)
+            Process(num_chunks, MinParallelChunk, func);
+        }
+
+        // With at least `min_chunk_size` entities in a range: few when `func` does much for each, many when it does little
+        template <typename Func> void Process(size_t num_chunks, size_t min_chunk_size, Func&& func)
+        {
+            auto iterators = Split(num_chunks, min_chunk_size);
+            const auto run = [&](auto& range)
             {
                 EVA_ECS_PROFILE_SCOPE("Parallel");
                 for (auto it = range.first; it != range.second; ++it)
                 {
                     func(*it);
                 }
-            });
+            };
+            EVA_ECS_FOR_EACH_RANGE(iterators, run);
         }
 
         // Like Process, with a command queue per range for structural changes. `func` gets the range's index (ranges are
@@ -160,14 +180,19 @@ namespace EVA::ECS
         // template parameter only because Engine isn't complete here.)
         template <typename EngineT, typename Func> void ProcessWithCQ(size_t num_chunks, EngineT& engine, Func&& func)
         {
-            auto iterators = Split(num_chunks);
+            ProcessWithCQ(num_chunks, MinParallelChunk, engine, func);
+        }
+
+        // With at least `min_chunk_size` entities in a range, as Process
+        template <typename EngineT, typename Func> void ProcessWithCQ(size_t num_chunks, size_t min_chunk_size, EngineT& engine, Func&& func)
+        {
+            auto iterators = Split(num_chunks, min_chunk_size);
             if (iterators.empty())
                 return;
 
             auto queues = engine.AcquireQueues(iterators.size());
 
-            ForEachRange(iterators,
-            [&](auto& range)
+            const auto run = [&](auto& range)
             {
                 EVA_ECS_PROFILE_SCOPE("Parallel");
                 const size_t idx = &range - &iterators[0];
@@ -177,7 +202,8 @@ namespace EVA::ECS
                 {
                     func(idx, cq, *it);
                 }
-            });
+            };
+            EVA_ECS_FOR_EACH_RANGE(iterators, run);
 
             {
                 EVA_ECS_PROFILE_SCOPE("Execure CQ");
@@ -190,24 +216,6 @@ namespace EVA::ECS
             engine.ReleaseQueues(iterators.size());
         }
 
-      private:
-        template <typename Ranges, typename Func> static void ForEachRange(Ranges& ranges, Func&& func)
-        {
-            if (ranges.size() <= 1)
-            {
-                for (auto& range : ranges)
-                {
-                    func(range);
-                }
-            }
-            else
-            {
-                // Not par_unseq: that forbids what the bodies do (they lock, and allocate in the command queue)
-                std::for_each(std::execution::par, ranges.begin(), ranges.end(), func);
-            }
-        }
-
-      public:
         class Iterator
         {
             Index m_Index;

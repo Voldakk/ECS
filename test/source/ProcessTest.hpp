@@ -61,6 +61,39 @@ namespace EVA::ECS
         EXPECT_EQ(it.Split(16).size(), 0);
     }
 
+    TEST(Process, MinimumPerRange)
+    {
+        Engine engine;
+        for (int i = 0; i < 100; i++)
+        {
+            engine.CreateEntityFromComponents(IntComp(i));
+        }
+
+        // Every entity once, in ranges of at least `min` entities: `min` 1 gives as many ranges as asked for, 60 only one
+        for (const size_t min : {(size_t)1, (size_t)25, (size_t)60})
+        {
+            std::vector<int> seen(100, 0);
+            engine.GetEntityIterator<IntComp>().Process(10, min,
+            [&](auto&& data)
+            {
+                auto [e, c] = data;
+                seen[(size_t)c.value]++;
+            });
+            EXPECT_EQ(std::count(seen.begin(), seen.end(), 1), 100);
+
+            std::vector<int> range_of(100, -1);
+            engine.GetEntityIterator<IntComp>().ProcessWithCQ(10, min, engine,
+            [&](size_t thread, CommandQueue&, auto&& data)
+            {
+                auto [e, c] = data;
+                range_of[(size_t)c.value] = (int)thread;
+            });
+            EXPECT_TRUE(std::is_sorted(range_of.begin(), range_of.end()));
+            EXPECT_EQ(range_of.front(), 0);
+            EXPECT_EQ(range_of.back(), min == 1 ? 9 : min == 25 ? 3 : 0);
+        }
+    }
+
     TEST(Process, ProcessWithCQReusesQueues)
     {
         Engine engine;
